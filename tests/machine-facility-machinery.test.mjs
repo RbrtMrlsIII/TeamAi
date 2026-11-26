@@ -428,8 +428,13 @@ test('S7 operations machine exposes paired fin actuator housings inside the fin 
   );
 });
 
-test('S7 operations exposes one nested hinge pin between hinge-core and the primary fin actuator', () => {
+test('S7 operations exposes paired hinge pins from hinge-core to both fin actuators', () => {
   let stateCount = 0;
+  let minimumPrimaryHingeArea = Infinity;
+  let minimumPrimaryActuatorArea = Infinity;
+  let minimumSecondaryHingeArea = Infinity;
+  let minimumSecondaryActuatorArea = Infinity;
+  let minimumSecondaryHousingMargin = Infinity;
   for (let seatCount = 1; seatCount <= 10; seatCount += 1) {
     for (const expansionAmount of [0, 0.5, 1]) {
       const scene = createBranchConnectionCore({ seatCount, expansionAmount });
@@ -449,52 +454,103 @@ test('S7 operations exposes one nested hinge pin between hinge-core and the prim
           assert.equal(pins.length, 0, machine.machineRole);
           continue;
         }
-        assert.equal(pins.length, 1);
+        assert.equal(pins.length, 2);
         assert.equal(machine.clearanceProfile.safe, true);
         assert.ok(machine.clearanceProfile.minimumAvailableClearance >= 0.16 - 1e-9);
 
-        const pin = pins[0];
         const hinge = machine.components.find((entry) => entry.role === 'hinge-core');
-        const actuator = machine.mechanicalDetails.find((entry) => entry.role === 'fin-actuator-primary');
-        assert.ok(hinge && actuator);
-        assert.equal(pin.profile, 'operations-fin-hinge-pin-v1');
-        assert.equal(pin.shape, 'BOX');
-        assert.equal(pin.parentRole, 'hinge-core');
-        assert.equal(pin.attachmentTargetRole, 'fin-actuator-primary');
-        assert.equal(pin.materialRole, 'metal2');
-        assert.equal(pin.constructionSlice, 'S7');
-        assert.equal(pin.constructionOwner, 'frontend/spatial/machine-facility-machinery.js');
-        assert.ok(machine.subject.sourcePartIds.includes(pin.id));
-        assert.equal(pin.center.y, hinge.center.y);
+        assert.ok(hinge);
+        const expectedPins = [
+          {
+            targetRole: 'fin-actuator-primary',
+            profile: 'operations-fin-hinge-pin-v1',
+            lengthRatio: 0.72,
+            expectedY: hinge.center.y,
+            minHingeArea: 0.0139,
+            minActuatorArea: 0.0023,
+            record: (value) => { minimumPrimaryHingeArea = Math.min(minimumPrimaryHingeArea, value); },
+            recordTarget: (value) => { minimumPrimaryActuatorArea = Math.min(minimumPrimaryActuatorArea, value); },
+          },
+          {
+            targetRole: 'fin-actuator-secondary',
+            profile: 'operations-fin-hinge-pin-secondary-v1',
+            lengthRatio: 0.82,
+            minHingeArea: 0.0148,
+            minActuatorArea: 0.0030,
+            expectedY: null,
+            record: (value) => { minimumSecondaryHingeArea = Math.min(minimumSecondaryHingeArea, value); },
+            recordTarget: (value) => { minimumSecondaryActuatorArea = Math.min(minimumSecondaryActuatorArea, value); },
+          },
+        ];
+        for (const expected of expectedPins) {
+          const pin = pins.find((entry) => entry.attachmentTargetRole === expected.targetRole);
+          const actuator = machine.mechanicalDetails.find((entry) => entry.role === expected.targetRole);
+          assert.ok(pin && actuator, expected.targetRole + ': pin and target actuator');
+          assert.equal(pin.profile, expected.profile);
+          assert.equal(pin.shape, 'BOX');
+          assert.equal(pin.parentRole, 'hinge-core');
+          if (expected.targetRole === 'fin-actuator-secondary') {
+            assert.equal(pin.attachmentSourceId, hinge.id);
+            assert.equal(pin.attachmentTargetId, actuator.id);
+          }
+          assert.equal(pin.materialRole, 'metal2');
+          assert.equal(pin.constructionSlice, 'S7');
+          assert.equal(pin.constructionOwner, 'frontend/spatial/machine-facility-machinery.js');
+          assert.ok(machine.subject.sourcePartIds.includes(pin.id));
 
-        const dx = actuator.center.x - hinge.center.x;
-        const dz = actuator.center.z - hinge.center.z;
-        const span = Math.hypot(dx, dz);
-        assert.ok(Math.abs(pin.dimensions.z - span * 0.72) < 1e-9);
-        assert.ok(Math.abs(pin.center.x - (hinge.center.x + actuator.center.x) * 0.5) < 1e-9);
-        assert.ok(Math.abs(pin.center.z - (hinge.center.z + actuator.center.z) * 0.5) < 1e-9);
-        assert.ok(Math.abs(pin.rotationY - Math.atan2(dx, dz)) < 1e-9);
+          const dx = actuator.center.x - hinge.center.x;
+          const dz = actuator.center.z - hinge.center.z;
+          const span = Math.hypot(dx, dz);
+          assert.ok(span > 0.12);
+          assert.ok(Math.abs(pin.dimensions.z - span * expected.lengthRatio) < 1e-9);
+          assert.ok(Math.abs(pin.center.x - (hinge.center.x + actuator.center.x) * 0.5) < 1e-9);
+          assert.ok(Math.abs(pin.center.z - (hinge.center.z + actuator.center.z) * 0.5) < 1e-9);
+          assert.ok(Math.abs(pin.rotationY - Math.atan2(dx, dz)) < 1e-9);
+          if (expected.expectedY === null) {
+            assert.ok(Math.abs(pin.center.y - (hinge.center.y + actuator.center.y) * 0.5) < 1e-9,
+              'secondary pin must center vertically between hinge and actuator');
+          } else {
+            assert.equal(pin.center.y, expected.expectedY);
+          }
 
-        const axis = { x: dx / span, z: dz / span };
-        const endGap = (span - pin.dimensions.z) * 0.5;
-        for (const body of [hinge, actuator]) {
-          const reach = Math.hypot(body.dimensions.x, body.dimensions.y, body.dimensions.z) * 0.5;
-          assert.ok(endGap < reach, body.role + ': pin must nest into the existing body');
+          // These are intersections of the renderer's actual 16-sided CYL and
+          // oriented BOX footprints, paired with their real vertical ranges.
+          const hingeArea = renderedPlanarIntersectionArea(pin, hinge);
+          const actuatorArea = renderedPlanarIntersectionArea(pin, actuator);
+          assert.ok(hingeArea >= expected.minHingeArea,
+            expected.targetRole + ': rendered hinge footprint contact was ' + hingeArea);
+          assert.ok(actuatorArea >= expected.minActuatorArea,
+            expected.targetRole + ': rendered actuator footprint contact was ' + actuatorArea);
+          assert.ok(renderedVerticalOverlap(pin, hinge) >= 0.05,
+            expected.targetRole + ': minimum vertical hinge engagement');
+          assert.ok(renderedVerticalOverlap(pin, actuator) >= 0.05,
+            expected.targetRole + ': minimum vertical actuator engagement');
+          expected.record(hingeArea);
+          expected.recordTarget(actuatorArea);
+
+          const axis = { x: dx / span, z: dz / span };
+          const endGap = (span - pin.dimensions.z) * 0.5;
+          for (const body of [hinge, actuator]) {
+            const reach = Math.hypot(body.dimensions.x, body.dimensions.y, body.dimensions.z) * 0.5;
+            assert.ok(endGap < reach, body.role + ': pin must nest into the existing body');
+          }
+          const center = machine.outerHousing.center;
+          const dimensions = machine.outerHousing.dimensions;
+          const angle = Math.atan2(axis.z, axis.x);
+          const housingBoundary = 1 / (
+            Math.abs(Math.cos(angle)) / (Math.abs(dimensions.x) * 0.5)
+            + Math.abs(Math.sin(angle)) / (Math.abs(dimensions.z) * 0.5)
+          );
+          const radialReach = pin.dimensions.z * 0.5 + Math.hypot(pin.dimensions.x, pin.dimensions.y) * 0.5;
+          const localX = pin.center.x - center.x;
+          const localZ = pin.center.z - center.z;
+          const housingMargin = housingBoundary - 0.03 - Math.hypot(localX, localZ) - radialReach;
+          assert.ok(housingMargin >= 0,
+            expected.targetRole + ': pin must stay inside the housing boundary by 0.03; margin=' + housingMargin);
+          if (expected.targetRole === 'fin-actuator-secondary') {
+            minimumSecondaryHousingMargin = Math.min(minimumSecondaryHousingMargin, housingMargin);
+          }
         }
-        const center = machine.outerHousing.center;
-        const dimensions = machine.outerHousing.dimensions;
-        const angle = Math.atan2(axis.z, axis.x);
-        const housingBoundary = 1 / (
-          Math.abs(Math.cos(angle)) / (Math.abs(dimensions.x) * 0.5)
-          + Math.abs(Math.sin(angle)) / (Math.abs(dimensions.z) * 0.5)
-        );
-        const radialReach = pin.dimensions.z * 0.5 + Math.hypot(pin.dimensions.x, pin.dimensions.y) * 0.5;
-        const localX = pin.center.x - center.x;
-        const localZ = pin.center.z - center.z;
-        assert.ok(
-          Math.hypot(localX, localZ) + radialReach <= housingBoundary - 0.03 + 1e-9,
-          'fin-hinge-pin:housing-bound',
-        );
         assert.equal(machine.components.filter((entry) => entry.role === 'control-collar').length, 0);
       }
       const control = machinery.find((entry) => entry.machineRole === 'control');
@@ -503,6 +559,11 @@ test('S7 operations exposes one nested hinge pin between hinge-core and the prim
     }
   }
   assert.equal(stateCount, 30);
+  assert.ok(minimumPrimaryHingeArea >= 0.0139);
+  assert.ok(minimumPrimaryActuatorArea >= 0.0023);
+  assert.ok(minimumSecondaryHingeArea >= 0.0148);
+  assert.ok(minimumSecondaryActuatorArea >= 0.0030);
+  assert.ok(minimumSecondaryHousingMargin >= 0.20);
 
   const source = readFileSync('frontend/spatial/machine-facility-machinery.js', 'utf8');
   const browser = readFileSync('public/machine-facility-machinery.js', 'utf8');
@@ -552,7 +613,7 @@ test('S7 operations machine exposes layered fin caps and actuator rails inside f
     operations.mechanicalDetails.filter((entry) => entry.role.startsWith('deployment-fin-')).length,
     4,
   );
-  assert.equal(operations.mechanicalDetails.length, 21);
+  assert.equal(operations.mechanicalDetails.length, 22);
 });
 
 
@@ -825,7 +886,7 @@ test('S7 control and access families expose nested retainers with independent ho
   const machinery = deriveMachineFacilityMachinery({
     outerHousings: core.parts.filter((part) => part.kind === 'outer-housing'),
   });
-  assert.equal(MACHINE_FACILITY_MACHINERY_VERSION, 'S7-V25');
+  assert.equal(MACHINE_FACILITY_MACHINERY_VERSION, 'S7-V26');
 
   const expected = Object.freeze({
     control: Object.freeze({
@@ -934,7 +995,7 @@ test('S7 facility chassis details are authored and included in each machine subj
 
   for (const machine of machinery) {
     const expectedDetailCount = machine.machineRole === 'operations'
-      ? 21
+      ? 22
       : machine.machineRole === 'control'
         ? 20
         : machine.machineRole === 'access-commerce'

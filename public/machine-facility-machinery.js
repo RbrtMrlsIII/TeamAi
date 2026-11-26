@@ -21,12 +21,16 @@ import {
 } from './machine-world-facility-shell.js';
 
 export const MACHINE_FACILITY_MACHINERY_ID = 'MACHINE-FACILITY-MACHINERY';
-export const MACHINE_FACILITY_MACHINERY_VERSION = 'S7-V25';
+export const MACHINE_FACILITY_MACHINERY_VERSION = 'S7-V26';
 
 const ROOT_OWNER = 'frontend/spatial/machine-facility-machinery.js';
 
 // Seats the Control rotor links against the existing bearing-block footprints.
 const CONTROL_ROTOR_DRIVE_LINK_TANGENT_OFFSET_RATIO = 0.135;
+
+// The secondary actuator is smaller and more oblique than the primary. This
+// ratio is measured against its rendered BOX footprint across all 30 states.
+const OPERATIONS_FIN_HINGE_PIN_SECONDARY_LENGTH_RATIO = 0.82;
 
 const ANALYSIS_BARREL_OUTLINES = Object.freeze({
   'barrel-stage-1': Object.freeze([
@@ -624,6 +628,22 @@ export function deriveMachineFacilityMachinery({
     const frameWidth = Math.max(0.72, finite(housingDimensions.x, 1.8));
     const frameDepth = Math.max(0.72, finite(housingDimensions.z, 1.2));
     const frameHeight = Math.max(0.50, finite(housingDimensions.y, 0.9));
+    const operationsSecondaryActuatorGeometry = assembly.machineRole === 'operations'
+      ? Object.freeze({
+          center: Object.freeze({
+            x: housingCenter.x + basis.outward.x * frameDepth * 0.10
+              - basis.tangent.x * 0.28,
+            y: housingCenter.y + frameHeight * 0.31,
+            z: housingCenter.z + basis.outward.z * frameDepth * 0.10
+              - basis.tangent.z * 0.28,
+          }),
+          dimensions: Object.freeze({
+            x: Math.max(0.06, frameWidth * 0.055),
+            y: Math.max(0.06, frameHeight * 0.10),
+            z: Math.max(0.24, frameDepth * 0.28),
+          }),
+        })
+      : null;
     const authoredMechanicalDetails = Object.freeze([
       Object.freeze({
         id: 'MACHINERY:' + assembly.branchId + ':BASE-COLLAR',
@@ -754,7 +774,7 @@ export function deriveMachineFacilityMachinery({
       ...(assembly.machineRole === 'operations'
         ? [
             (() => {
-              // One nested pin only. It stays on the Operations owner and
+              // Primary nested pin. It stays on the Operations owner and
               // bridges the existing hinge-core to the primary fin actuator.
               // Control, ports, topology, camera, and materials are untouched.
               const hinge = components.find((entry) => entry.role === 'hinge-core');
@@ -791,6 +811,44 @@ export function deriveMachineFacilityMachinery({
                 attachmentTargetRole: 'fin-actuator-primary',
                 profile: 'operations-fin-hinge-pin-v1',
                 ...rootContext(assembly.branchId + ':FIN-HINGE-PIN'),
+              });
+            })(),
+            (() => {
+              // The paired pin connects the same hinge core to the secondary
+              // actuator. Its vertical center follows the actuator midpoint;
+              // its longer span is required by the secondary actuator's more
+              // oblique BOX footprint, not by an enlarged housing envelope.
+              const hinge = components.find((entry) => entry.role === 'hinge-core');
+              const actuator = operationsSecondaryActuatorGeometry;
+              if (!hinge || !actuator) {
+                throw new Error('Secondary Operations hinge pin requires hinge-core and secondary actuator geometry');
+              }
+              const dx = actuator.center.x - hinge.center.x;
+              const dz = actuator.center.z - hinge.center.z;
+              const span = Math.hypot(dx, dz);
+              if (!(span > 0.12)) throw new Error('Secondary Operations hinge pin span is degenerate');
+              return Object.freeze({
+                id: 'MACHINERY:' + assembly.branchId + ':FIN-HINGE-PIN-SECONDARY',
+                role: 'fin-hinge-pin',
+                shape: 'BOX',
+                center: Object.freeze({
+                  x: (hinge.center.x + actuator.center.x) * 0.5,
+                  y: (hinge.center.y + actuator.center.y) * 0.5,
+                  z: (hinge.center.z + actuator.center.z) * 0.5,
+                }),
+                dimensions: Object.freeze({
+                  x: Math.max(0.04, Math.min(frameWidth * 0.04, hinge.dimensions.x * 0.35)),
+                  y: Math.max(0.04, Math.min(frameHeight * 0.06, hinge.dimensions.y * 0.35)),
+                  z: span * OPERATIONS_FIN_HINGE_PIN_SECONDARY_LENGTH_RATIO,
+                }),
+                rotationY: localZAxisRotationY({ x: dx, z: dz }),
+                materialRole: 'metal2',
+                parentRole: 'hinge-core',
+                attachmentSourceId: hinge.id,
+                attachmentTargetId: 'MACHINERY:' + assembly.branchId + ':FIN-ACTUATOR-SECONDARY',
+                attachmentTargetRole: 'fin-actuator-secondary',
+                profile: 'operations-fin-hinge-pin-secondary-v1',
+                ...rootContext(assembly.branchId + ':FIN-HINGE-PIN-SECONDARY'),
               });
             })(),
             Object.freeze({
@@ -899,18 +957,8 @@ export function deriveMachineFacilityMachinery({
               id: 'MACHINERY:' + assembly.branchId + ':FIN-ACTUATOR-SECONDARY',
               role: 'fin-actuator-secondary',
               shape: 'BOX',
-              center: Object.freeze({
-                x: housingCenter.x + basis.outward.x * frameDepth * 0.10
-                  - basis.tangent.x * 0.28,
-                y: housingCenter.y + frameHeight * 0.31,
-                z: housingCenter.z + basis.outward.z * frameDepth * 0.10
-                  - basis.tangent.z * 0.28,
-              }),
-              dimensions: Object.freeze({
-                x: Math.max(0.06, frameWidth * 0.055),
-                y: Math.max(0.06, frameHeight * 0.10),
-                z: Math.max(0.24, frameDepth * 0.28),
-              }),
+              center: operationsSecondaryActuatorGeometry.center,
+              dimensions: operationsSecondaryActuatorGeometry.dimensions,
               rotationY: localZAxisRotationY(basis.outward),
               materialRole: 'metal2',
               parentRole: 'deployment-fin-secondary',
